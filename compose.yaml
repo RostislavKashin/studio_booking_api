@@ -1,0 +1,65 @@
+x-database: &database
+  image: postgres:17.12-bookworm
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB} -h 127.0.0.1"]
+    interval: 2s
+    timeout: 3s
+    retries: 20
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-studio}:${POSTGRES_PASSWORD:-studio_demo}@db:5432/${POSTGRES_DB:-studio}
+
+services:
+  db:
+    <<: *database
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-studio}
+      POSTGRES_USER: ${POSTGRES_USER:-studio}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-studio_demo}
+    volumes:
+      - studio-data:/var/lib/postgresql/data
+
+  migrate:
+    build: .
+    environment: *app-env
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+
+  api:
+    build: .
+    environment: *app-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/docs', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  test-db:
+    <<: *database
+    profiles: ["test"]
+    environment:
+      POSTGRES_DB: studio_test
+      POSTGRES_USER: studio
+      POSTGRES_PASSWORD: studio_test_demo
+    tmpfs:
+      - /var/lib/postgresql/data
+
+  tests:
+    build: .
+    profiles: ["test"]
+    depends_on:
+      test-db:
+        condition: service_healthy
+    environment:
+      TEST_DATABASE_URL: postgresql+psycopg://studio:studio_test_demo@test-db:5432/studio_test
+    command: ["python", "-m", "pytest", "-q"]
+
+volumes:
+  studio-data:
